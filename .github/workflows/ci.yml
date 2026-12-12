@@ -122,7 +122,11 @@ jobs:
   e2e:
     name: playwright + axe
     needs: quality
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest now resolves to Ubuntu 26.04, and Playwright 1.60
+    # refuses to install Chromium there ("does not support chromium on
+    # ubuntu26.04-x64"). 24.04 is a supported image for this Playwright. Move
+    # back to ubuntu-latest once @playwright/test is upgraded (Dependabot #69).
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       AUTH_SECRET: ci-auth-secret-do-not-use-in-prod-but-32-bytes-base64=

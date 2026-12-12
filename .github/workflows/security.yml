@@ -50,10 +50,21 @@ jobs:
       # Version-floor guard for the specific advisories we have already
       # remediated, so they can never silently reappear.
       - name: Advisory floor guard
+        if: ${{ !cancelled() }}
         run: npm run check:advisories
 
       # Production runtime must be clean. This is the blocking gate.
+      #
+      # `if: !cancelled()` added 2026-12-12. The exception check above is the FIRST
+      # gate, so when an exception lapsed on 2026-11-11 the job failed there and
+      # this step was skipped every day for a month. The red build was correct;
+      # what it hid was not: production resolved next@16.3.1, which had a
+      # critical unauthenticated RCE in image optimisation, plus high advisories
+      # in sharp, zod and source-map-js, and nothing reported them. A lapsed
+      # exception must still fail the job (it does: a failed step fails the job
+      # whatever runs after it), but it must never stop the audit from running.
       - name: npm audit (production dependencies)
+        if: ${{ !cancelled() }}
         run: npm audit --omit=dev --audit-level=moderate
 
       # Dev-tree findings are reported for review but do not block: they are not

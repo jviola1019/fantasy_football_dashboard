@@ -21,12 +21,12 @@
       "introducedBy": "@vercel/config > @vercel/routing-utils",
       "severity": "high",
       "scope": "development",
-      "justification": "ReDoS in path-to-regexp 6.1.0. Not production runtime: vercel.ts imports @vercel/config with `import type` only, so the package is build/config-time and was moved to devDependencies in this remediation. Upstream cannot currently fix it - @vercel/routing-utils@6.4.1 still declares path-to-regexp@6.1.0 alongside a `path-to-regexp-updated` alias for legacy route compatibility, so no released version resolves it.",
-      "compensatingControl": "Route patterns in vercel.ts are static and authored in-repo; no user-controlled input ever reaches path-to-regexp. The package is absent from the deployed function bundle.",
+      "justification": "ReDoS in path-to-regexp 6.1.0. Not production runtime: vercel.ts imports @vercel/config with `import type` only (the only reference in the repo, re-verified 2026-12-12), so nothing from the package is executed by this app and it is a devDependency. Upstream still cannot fix it: re-checked 2026-12-12, @vercel/config@0.16.0 (latest) depends on @vercel/routing-utils, and @vercel/routing-utils@6.6.2 (latest) still declares path-to-regexp@6.1.0 alongside a `path-to-regexp-updated` alias (6.3.0) for legacy route compatibility, so no released version resolves it. An npm override was considered and rejected: it would change route-matching behaviour that Vercel deliberately pins, for a package this repo never executes.",
+      "compensatingControl": "Route patterns in vercel.ts are static and authored in-repo; no user-controlled input ever reaches path-to-regexp. The package is absent from the deployed function bundle, and `npm audit --omit=dev` (the blocking gate) is clean as of 2026-12-12.",
       "owner": "jviola1019",
-      "opened": "2026-08-13",
-      "expires": "2026-11-11",
-      "review": "Re-check whether @vercel/routing-utils has dropped the pinned 6.1.0 dependency; if so, drop this exception and upgrade."
+      "opened": "2026-12-12",
+      "expires": "2027-01-11",
+      "review": "Re-review history: opened 2026-08-13, lapsed 2026-11-11 unreviewed (CI red until 2026-12-12), re-reviewed 2026-12-12 with the evidence above. Next review: check whether @vercel/routing-utils has dropped the pinned 6.1.0; if so, upgrade @vercel/config and delete this entry."
     }
   ]
 }
