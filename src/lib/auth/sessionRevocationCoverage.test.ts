@@ -88,6 +88,39 @@ describe("no route reaches the app on a token claim alone", () => {
     ).toEqual([]);
   });
 
+  it("no file outside the choke point even IMPORTS the Node-side auth()", () => {
+    // The call-plus-field detector above matches the exact shape of the
+    // original defect. It does not catch a renamed variable
+    // (`const s = await auth(); s.user.id`) or a promise chain
+    // (`auth().then((s) => s?.user)`). Closing that by importing: if `auth` from
+    // the Node auth module is not imported, it cannot be called. `signIn`,
+    // `signOut` and `handlers` stay importable — none of them reads a session.
+    const importsAuth = (source: string) => {
+      const code = source.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
+      const re =
+        /import\s*\{([^}]*)\}\s*from\s*["'](?:@\/lib\/auth|(?:\.\.\/)+(?:lib\/)?auth|\.\/auth)["']/g;
+      for (const m of code.matchAll(re)) {
+        if (m[1]!.split(",").some((name) => /^\s*auth(\s+as\s+\w+)?\s*$/.test(name))) return true;
+      }
+      return false;
+    };
+    // The canary: the detector must see the shapes the other test misses.
+    expect(importsAuth(`import { auth } from "@/lib/auth";`)).toBe(true);
+    expect(importsAuth(`import { signOut, auth as getSession } from "../auth";`)).toBe(true);
+    expect(importsAuth(`import { signOut } from "@/lib/auth";`)).toBe(false);
+    expect(importsAuth(`import { requireUser } from "@/lib/auth/requireUser";`)).toBe(false);
+
+    const offenders = files.filter(
+      (f) => !ALLOWED.has(f) && importsAuth(readFileSync(join(ROOT, f), "utf8"))
+    );
+    expect(
+      offenders,
+      "these files import the Node-side auth() directly; route every session read " +
+        "through requireUser() so revoked and deleted-account tokens are rejected:\n" +
+        offenders.join("\n")
+    ).toEqual([]);
+  });
+
   it("the choke point is still the choke point", () => {
     // The allowlist is only safe while its one entry actually does the DB check.
     const src = readFileSync(join(ROOT, "src/lib/auth/requireUser.ts"), "utf8");
