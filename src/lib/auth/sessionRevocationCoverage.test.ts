@@ -92,30 +92,43 @@ describe("no route reaches the app on a token claim alone", () => {
     // The call-plus-field detector above matches the exact shape of the
     // original defect. It does not catch a renamed variable
     // (`const s = await auth(); s.user.id`) or a promise chain
-    // (`auth().then((s) => s?.user)`). Closing that by importing: if `auth` from
-    // the Node auth module is not imported, it cannot be called. `signIn`,
-    // `signOut` and `handlers` stay importable — none of them reads a session.
-    const importsAuth = (source: string) => {
+    // (`auth().then((s) => s?.user)`). This narrows the ways in: a named
+    // `auth` import, a namespace import or a dynamic import of the Node auth
+    // module, or a second `NextAuth(...)` instance. It is a source scan, not a
+    // proof: a barrel that re-exports `auth` would still need a reviewer.
+    // `signIn`, `signOut` and `handlers` stay importable; none reads a session.
+    const AUTH_MODULE = String.raw`["'](?:@\/lib\/auth|(?:\.\.\/)+(?:lib\/)?auth|\.\/(?:lib\/)?auth)(?:\.ts)?["']`;
+    const named = new RegExp(String.raw`import\s*\{([^}]*)\}\s*from\s*` + AUTH_MODULE, "g");
+    const namespace = new RegExp(String.raw`import\s*\*\s*as\s+\w+\s+from\s*` + AUTH_MODULE);
+    const dynamic = new RegExp(String.raw`import\s*\(\s*` + AUTH_MODULE + String.raw`\s*\)`);
+    const reachesAuth = (source: string) => {
       const code = source.replace(/\/\/.*$/gm, "").replace(/\/\*[\s\S]*?\*\//g, "");
-      const re =
-        /import\s*\{([^}]*)\}\s*from\s*["'](?:@\/lib\/auth|(?:\.\.\/)+(?:lib\/)?auth|\.\/auth)["']/g;
-      for (const m of code.matchAll(re)) {
+      for (const m of code.matchAll(named)) {
         if (m[1]!.split(",").some((name) => /^\s*auth(\s+as\s+\w+)?\s*$/.test(name))) return true;
       }
-      return false;
+      return namespace.test(code) || dynamic.test(code) || /\bNextAuth\s*\(/.test(code);
     };
-    // The canary: the detector must see the shapes the other test misses.
-    expect(importsAuth(`import { auth } from "@/lib/auth";`)).toBe(true);
-    expect(importsAuth(`import { signOut, auth as getSession } from "../auth";`)).toBe(true);
-    expect(importsAuth(`import { signOut } from "@/lib/auth";`)).toBe(false);
-    expect(importsAuth(`import { requireUser } from "@/lib/auth/requireUser";`)).toBe(false);
+    // Canaries: the detector must see the shapes the other test misses...
+    expect(reachesAuth(`import { auth } from "@/lib/auth";`)).toBe(true);
+    expect(reachesAuth(`import { signOut, auth as getSession } from "../auth";`)).toBe(true);
+    expect(reachesAuth(`import * as A from "@/lib/auth";`)).toBe(true);
+    expect(reachesAuth(`import { auth } from "./lib/auth.ts";`)).toBe(true);
+    expect(reachesAuth(`const { auth } = await import("@/lib/auth");`)).toBe(true);
+    expect(reachesAuth(`const { auth } = NextAuth(authConfig);`)).toBe(true);
+    // ...and leave the legitimate ones alone.
+    expect(reachesAuth(`import { signOut } from "@/lib/auth";`)).toBe(false);
+    expect(reachesAuth(`import { requireUser } from "@/lib/auth/requireUser";`)).toBe(false);
+    expect(reachesAuth(`import { authConfig } from "@/lib/auth.config";`)).toBe(false);
 
+    // auth.ts defines the instance. proxy.ts builds an Edge-safe one for the
+    // redirect only and is documented as defence-in-depth, not enforcement.
+    const MAY_REACH = new Set([...ALLOWED, "src/lib/auth.ts", "src/proxy.ts"]);
     const offenders = files.filter(
-      (f) => !ALLOWED.has(f) && importsAuth(readFileSync(join(ROOT, f), "utf8"))
+      (f) => !MAY_REACH.has(f) && reachesAuth(readFileSync(join(ROOT, f), "utf8"))
     );
     expect(
       offenders,
-      "these files import the Node-side auth() directly; route every session read " +
+      "these files reach the Node-side auth() directly; route every session read " +
         "through requireUser() so revoked and deleted-account tokens are rejected:\n" +
         offenders.join("\n")
     ).toEqual([]);

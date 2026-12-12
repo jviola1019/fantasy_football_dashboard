@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetDbForTests } from "@/db";
 import { changeUserPassword, createUserWithPassword, deleteUserWithPassword } from "@/lib/users";
 import { revokeAllSessions } from "@/lib/auth/session";
@@ -45,7 +45,16 @@ describe("loadEnvelope honours session revocation", () => {
   let userId: string;
   let issuedVersion: number;
 
+  // The loader catches everything and falls back to the demo envelope, so a
+  // crash would look exactly like a rejected token. Fail on any logged error.
+  let errorSpy: ReturnType<typeof vi.spyOn>;
+  afterEach(() => {
+    expect(errorSpy).not.toHaveBeenCalled();
+    errorSpy.mockRestore();
+  });
+
   beforeEach(async () => {
+    errorSpy = vi.spyOn(console, "error");
     authMock.mockReset();
     listLeaguesSpy.mockClear();
     delete process.env.RAE_ENABLE_LIVE_HOMEPAGE;
