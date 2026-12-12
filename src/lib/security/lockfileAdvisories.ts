@@ -28,8 +28,31 @@ export interface AdvisoryFloor {
  */
 export const ADVISORY_FLOORS: Readonly<Record<string, AdvisoryFloor>> = {
   next: {
-    minVersion: "16.2.11",
+    minVersion: "16.4.5",
     advisories: [
+      // Raised 2026-12-12 from 16.2.11. These landed while the daily audit was
+      // masked by a lapsed exception (see security.yml); production resolved
+      // 16.3.1. The highest is "<=16.4.4", so 16.4.5 is the first clean release.
+      "GHSA-2464-fhr4-w9xw", // Unauthenticated RCE in Image Optimization API, SVG (critical)
+      "GHSA-2xp9-vwfh-vxw4", // Unauthenticated RCE in Image Optimization API, AVIF (critical)
+      "GHSA-673q-mjm6-r5xr", // Unauthenticated RCE in `use cache` returning typed arrays (critical)
+      "GHSA-vcvr-r3jv-pc5j", // RCE in next/og ImageResponse (critical)
+      "GHSA-p293-qw3h-jr36", // Unauthenticated RCE on Windows-hosted servers (critical)
+      "GHSA-cjq9-62q9-8jv4", // SSRF in Image Optimization (high)
+      "GHSA-p3m5-59mp-jv5r", // DoS in App Router using Server Actions (high)
+      "GHSA-f3mh-rxg3-f5g2", // HttpOnly cookie exposure via internal header on Edge routes
+      "GHSA-pc58-hwjq-p385", // Cross-client response injection when forwarding fetched responses
+      "GHSA-rhh4-g77r-r9qj", // Cross-user `use cache` disclosure with binary arguments
+      "GHSA-7qx7-33qx-rqx2", // SVG rejection bypass in image optimization
+      "GHSA-mcj8-r9mp-w47p", // SSG/ISR cache poisoning, cross-user content substitution
+      "GHSA-4jqv-mc3x-m676", // SSG/ISR cache poisoning, self-hosted
+      "GHSA-f87g-xv8r-7p7x", // Metadata image routes disclosure via dynamicParams bypass
+      "GHSA-3w37-wq28-93x7", // `use cache` fill leaks Draft Mode content
+      "GHSA-h694-7cp9-m8p3", // `use cache` leak across root params
+      "GHSA-vc7v-qv4w-wrv8", // `use cache` leak via delayed inner stream metadata
+      "GHSA-mfr8-8qww-v76h", // `use cache` disclosure through unstable_cache()
+      "GHSA-39w2-rjm5-chcv", // Dev-server MCP endpoint disclosure (low)
+      // Original floor (16.2.11), 2026-07-22:
       "GHSA-m99w-x7hq-7vfj", // DoS in App Router using Server Actions (high)
       "GHSA-6gpp-xcg3-4w24", // Middleware/Proxy bypass, Turbopack + single locale (high)
       "GHSA-89xv-2m56-2m9x", // SSRF in Server Actions on custom servers (high)
@@ -41,7 +64,8 @@ export const ADVISORY_FLOORS: Readonly<Record<string, AdvisoryFloor>> = {
       "GHSA-q8wf-6r8g-63ch" // DoS in Image Optimization via SVG
     ],
     note:
-      "All nine were published 2026-07-22 against >=16.0.0 <16.2.11. We ship >=16.3.0 " +
+      "Floor 16.4.5 (2026-12-12): first release clear of every advisory above. The original " +
+      "nine were published 2026-07-22 against >=16.0.0 <16.2.11. We shipped >=16.3.0 " +
       "because only 16.3.x pins a patched sharp (^0.35.3) and bundles a patched " +
       "postcss (8.5.23); 16.2.12 still carries the vulnerable versions of both."
   },
@@ -73,9 +97,21 @@ export const ADVISORY_FLOORS: Readonly<Record<string, AdvisoryFloor>> = {
     note: "Applies to the root install AND to the copy nested under next/."
   },
   sharp: {
-    minVersion: "0.35.0",
-    advisories: ["GHSA-f88m-g3jw-g9cj"],
-    note: "Inherited libvips CVEs (2026-33327/33328/35590/35591). Reached via next's optionalDependencies."
+    minVersion: "0.35.5",
+    advisories: [
+      "GHSA-wq5f-xc86-pv6w", // librsvg CVE-2026-96889 (high), fixed 0.35.5 — raised 2026-12-12
+      "GHSA-rgj7-g3m4-5g8c", // libheif GHSA-g89c-p67h-r497 / GHSA-2jg2-4ch7-h545 (high), fixed 0.35.4
+      "GHSA-f88m-g3jw-g9cj"
+    ],
+    note: "Inherited libvips/librsvg/libheif CVEs. Reached via next's optionalDependencies."
+  },
+  "source-map-js": {
+    minVersion: "1.2.2",
+    advisories: ["GHSA-68fv-2mgg-jv7q"], // event-loop DoS via indexed section offsets (high)
+    note:
+      "Added 2026-12-12. Production dependency via postcss. No zod floor on purpose: the " +
+      "zod advisory (GHSA-mrhx-c7xc-m3w5, fixed 4.6.6) is 4.x-only, and a min-version floor " +
+      "would falsely flag the zod@3 copy nested under @vercel/config."
   }
 };
 

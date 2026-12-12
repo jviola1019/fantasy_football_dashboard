@@ -71,12 +71,28 @@ describe("findLockfileViolations", () => {
     expect(found[0]!.advisories).toContain("GHSA-8fpg-xm3f-6cx3");
   });
 
-  it("accepts versions at or above the floor, and ignores unlisted packages", () => {
+  it("flags the release production shipped while the audit was masked (2026-12-12)", () => {
+    // 16.3.1 / 0.35.3 / 1.2.1 were what main resolved from 2026-09-07 until this
+    // fix. They cleared the old floors; they must not clear the new ones.
     const lock: LockfileShape = {
       packages: {
         "node_modules/next": { version: "16.3.1" },
-        "node_modules/next-auth": { version: "5.0.0-beta.32" },
         "node_modules/sharp": { version: "0.35.3" },
+        "node_modules/source-map-js": { version: "1.2.1" }
+      }
+    };
+    const found = findLockfileViolations(lock);
+    expect(found.map((v) => v.name).sort()).toEqual(["next", "sharp", "source-map-js"]);
+    expect(found.find((v) => v.name === "next")!.advisories).toContain("GHSA-2464-fhr4-w9xw");
+  });
+
+  it("accepts versions at or above the floor, and ignores unlisted packages", () => {
+    const lock: LockfileShape = {
+      packages: {
+        "node_modules/next": { version: "16.4.5" },
+        "node_modules/next-auth": { version: "5.0.0-beta.32" },
+        "node_modules/sharp": { version: "0.35.5" },
+        "node_modules/source-map-js": { version: "1.2.2" },
         "node_modules/left-pad": { version: "0.0.1" },
         "": { version: "0.1.0" }
       }
