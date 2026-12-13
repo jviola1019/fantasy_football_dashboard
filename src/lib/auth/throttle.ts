@@ -297,9 +297,12 @@ export async function pruneThrottle(
  */
 export const REAUTH_RULE: ThrottleRule = { windowMs: 15 * MINUTE, max: 5, lockMs: 15 * MINUTE };
 
+/**
+ * The user id is a random identifier, not a secret, so it is stored as-is
+ * (the login dimensions hash emails because an email is personal data).
+ */
 export function reauthThrottleKey(userId: string): string {
-  const digest = createHash("sha256").update(`reauth:${userId}`).digest("hex");
-  return `reauth:${digest.slice(0, 32)}`;
+  return `reauth:${userId}`;
 }
 
 /** True when the user may attempt another current-password check now. */
