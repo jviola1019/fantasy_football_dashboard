@@ -283,3 +283,47 @@ export async function pruneThrottle(
     .returning({ key: schema.authAttempts.key });
   return removed.length;
 }
+
+/**
+ * Re-authentication throttle for password checks made INSIDE a session
+ * (security sweep 2026-12-13): changing the password and deleting the account
+ * both verify the current password, and neither was throttled. Someone holding
+ * a stolen session cookie could guess the current password without limit and
+ * then change it, which revokes every other session and locks the owner out.
+ *
+ * Keyed on the user id alone. Only the session holder can reach these paths,
+ * so a stranger cannot use this counter to lock anyone out, and it is kept
+ * separate from the login dimensions so a login flood cannot block settings.
+ */
+export const REAUTH_RULE: ThrottleRule = { windowMs: 15 * MINUTE, max: 5, lockMs: 15 * MINUTE };
+
+export function reauthThrottleKey(userId: string): string {
+  const digest = createHash("sha256").update(`reauth:${userId}`).digest("hex");
+  return `reauth:${digest.slice(0, 32)}`;
+}
+
+/** True when the user may attempt another current-password check now. */
+export async function reauthAllowed(userId: string, now: Date = new Date(), db: Db = getDb()): Promise<boolean> {
+  const state = await readState(reauthThrottleKey(userId), db);
+  return !(state?.lockedUntil && state.lockedUntil > now.getTime());
+}
+
+export async function recordReauthFailure(userId: string, now: Date = new Date(), db: Db = getDb()): Promise<void> {
+  const nowMs = now.getTime();
+  await db
+    .insert(schema.authAttempts)
+    .values({
+      key: reauthThrottleKey(userId),
+      attempts: 1,
+      windowStart: nowMs,
+      lockedUntil: REAUTH_RULE.max <= 1 ? nowMs + REAUTH_RULE.lockMs : null
+    })
+    .onConflictDoUpdate({
+      target: schema.authAttempts.key,
+      set: atomicFailureTransition(REAUTH_RULE, nowMs)
+    });
+}
+
+export async function clearReauthThrottle(userId: string, db: Db = getDb()): Promise<void> {
+  await db.delete(schema.authAttempts).where(eq(schema.authAttempts.key, reauthThrottleKey(userId)));
+}

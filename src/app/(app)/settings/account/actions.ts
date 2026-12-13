@@ -17,6 +17,8 @@ import {
 import { verifyLeague } from "@/lib/trade/verify";
 import { isMissingRelation, readOrUninitialised } from "@/db/missingRelation";
 
+const REAUTH_THROTTLED_MESSAGE = "Too many incorrect password attempts. Try again in 15 minutes.";
+
 export type AccountActionResult = { ok: true } | { ok: false; error: string };
 
 const changePasswordSchema = z.object({
@@ -49,6 +51,9 @@ export async function changePasswordAction(formData: FormData): Promise<AccountA
     parsed.data.newPassword
   );
   if (!result.ok) {
+    if (result.error === "too-many-attempts") {
+      return { ok: false, error: REAUTH_THROTTLED_MESSAGE };
+    }
     if (result.error === "wrong-current-password") {
       return { ok: false, error: "Current password is incorrect." };
     }
@@ -85,6 +90,7 @@ export async function deleteAccountAction(formData: FormData): Promise<AccountAc
 
   const result = await deleteUserWithPassword(getDb(), userId, parsed.data.currentPassword);
   if (!result.ok) {
+    if (result.error === "too-many-attempts") return { ok: false, error: REAUTH_THROTTLED_MESSAGE };
     if (result.error === "wrong-password") return { ok: false, error: "Password is incorrect." };
     return { ok: false, error: "Could not delete account." };
   }

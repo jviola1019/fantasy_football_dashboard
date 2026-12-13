@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { eq } from "drizzle-orm";
 import { resetDbForTests, schema } from "../db";
 import * as passwords from "./passwords";
+import { readThrottleState, reauthThrottleKey, recordReauthFailure, REAUTH_RULE } from "./auth/throttle";
 import {
   authenticateUser,
   changeUserPassword,
@@ -135,6 +136,62 @@ describe("changeUserPassword", () => {
   it("returns user-not-found for unknown user ids", async () => {
     const result = await changeUserPassword(db, "ghost-id", "anything", "longenoughpassword");
     expect(result).toEqual({ ok: false, error: "user-not-found" });
+  });
+});
+
+/**
+ * In-session password checks are throttled per user (security sweep
+ * 2026-12-13). Without it, a stolen session cookie was a free password oracle:
+ * guess the current password without limit, then change it and lock the owner
+ * out. Lockouts are seeded directly so the suite does not pay five scrypt
+ * derivations per test.
+ */
+describe("re-authentication throttle", () => {
+  let db: ReturnType<typeof resetDbForTests>;
+
+  beforeEach(() => {
+    db = resetDbForTests();
+  });
+
+  async function lockOut(userId: string) {
+    for (let i = 0; i < REAUTH_RULE.max; i++) await recordReauthFailure(userId, new Date(), db);
+  }
+
+  it("counts a wrong current password and clears the count on success", async () => {
+    const user = await createUserWithPassword(db, { email: "reauth@example.com", password: "originalpass" });
+    expect(await changeUserPassword(db, user.id, "the-wrong-one", "brand-new-password")).toEqual({
+      ok: false,
+      error: "wrong-current-password"
+    });
+    expect((await readThrottleState(reauthThrottleKey(user.id), db))?.attempts).toBe(1);
+
+    expect(await changeUserPassword(db, user.id, "originalpass", "brand-new-password")).toEqual({ ok: true });
+    expect(await readThrottleState(reauthThrottleKey(user.id), db)).toBeNull();
+  });
+
+  it("refuses a password change once locked, even with the right password", async () => {
+    const user = await createUserWithPassword(db, { email: "reauth@example.com", password: "originalpass" });
+    await lockOut(user.id);
+    expect(await changeUserPassword(db, user.id, "originalpass", "brand-new-password")).toEqual({
+      ok: false,
+      error: "too-many-attempts"
+    });
+    expect(await authenticateUser(db, "reauth@example.com", "originalpass")).not.toBeNull();
+  });
+
+  it("refuses account deletion once locked, and the account survives", async () => {
+    const user = await createUserWithPassword(db, { email: "reauth@example.com", password: "topsecret" });
+    await lockOut(user.id);
+    expect(await deleteUserWithPassword(db, user.id, "topsecret")).toEqual({ ok: false, error: "too-many-attempts" });
+    const rows = await db.select().from(schema.users).where(eq(schema.users.id, user.id));
+    expect(rows.length).toBe(1);
+  });
+
+  it("locks one user without affecting another", async () => {
+    const a = await createUserWithPassword(db, { email: "a@example.com", password: "password-a1" });
+    const b = await createUserWithPassword(db, { email: "b@example.com", password: "password-b1" });
+    await lockOut(a.id);
+    expect(await changeUserPassword(db, b.id, "password-b1", "new-password-b")).toEqual({ ok: true });
   });
 });
 

@@ -7,20 +7,12 @@ import { getDb } from "@/db";
 import { createUserWithPassword } from "@/lib/users";
 import { mapAuthError } from "@/lib/auth/errors";
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from "@/lib/passwords";
-import { checkThrottle, clearAccountThrottle, recordFailure } from "@/lib/auth/throttle";
+import { checkThrottle, recordFailure } from "@/lib/auth/throttle";
+import { clientIpFromHeaders } from "@/lib/auth/clientIp";
 import { headers } from "next/headers";
 
-/**
- * Best-effort client address for the per-IP throttle dimension. Vercel sets
- * x-forwarded-for; the LEFTMOST entry is the client. Returns null rather than
- * guessing when no header is present, so the account and global dimensions
- * still apply.
- */
 async function clientIp(): Promise<string | null> {
-  const h = await headers();
-  const fwd = h.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0]!.trim() || null;
-  return h.get("x-real-ip");
+  return clientIpFromHeaders(await headers());
 }
 
 /**
@@ -63,7 +55,9 @@ export type AuthActionResult = { ok: true } | { ok: false; error: string };
  *
  * With `redirect: false` the action returns normally, the client gets `ok:
  * true`, and it performs a full document navigation that remounts the provider
- * against the new cookie. Throttle clearing and failure recording are unchanged.
+ * against the new cookie. Throttle checks, failure recording and clearing now
+ * happen in the Credentials provider (authorizeCredentials), which covers the
+ * direct Auth.js endpoint too.
  */
 export async function signInWithCredentials(formData: FormData): Promise<AuthActionResult> {
   const parsed = inputSchema.safeParse({
@@ -72,11 +66,12 @@ export async function signInWithCredentials(formData: FormData): Promise<AuthAct
   });
   if (!parsed.success) return { ok: false, error: "Enter a valid email and an 8+ character password." };
 
-  // Check BEFORE signIn: the timing equalizer means even an unknown account
-  // costs a full scrypt derivation, so a blocked request must not reach it.
+  // Checked here only to show a clear "too many attempts" message. The
+  // Credentials provider (authorizeCredentials) enforces the same throttle and
+  // records failures and successes itself, because Auth.js also exposes it
+  // directly over HTTP. Recording here as well would count each failure twice.
   const ip = await clientIp();
-  const identifiers = { account: parsed.data.email, ip };
-  const gate = await checkThrottle(identifiers);
+  const gate = await checkThrottle({ account: parsed.data.email, ip });
   if (!gate.allowed) return { ok: false, error: THROTTLED_MESSAGE };
 
   try {
@@ -85,15 +80,10 @@ export async function signInWithCredentials(formData: FormData): Promise<AuthAct
       password: parsed.data.password,
       redirect: false
     });
-    await clearAccountThrottle(parsed.data.email);
     return { ok: true };
   } catch (error) {
     // A successful sign-in throws a redirect; that is NOT a failed attempt.
-    if (isRedirectError(error)) {
-      await clearAccountThrottle(parsed.data.email);
-      throw error;
-    }
-    await recordFailure(identifiers);
+    if (isRedirectError(error)) throw error;
     return { ok: false, error: mapAuthError(error) };
   }
 }

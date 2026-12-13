@@ -1,8 +1,9 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { resetDbForTests } from "../../db";
 import { authorizeCredentials, credentialsSchema } from "./credentials";
 import { createUserWithPassword } from "../users";
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from "../passwords";
+import { readThrottleState, recordFailure, THROTTLE_RULES, throttleKey } from "./throttle";
 
 /**
  * The credentials login path had NO coverage (audit 2026-08-22, P3).
@@ -116,5 +117,60 @@ describe("authorizeCredentials", () => {
     const huge = `${"a".repeat(400)}@example.com`;
     expect(credentialsSchema.safeParse({ email: huge, password: PASSWORD }).success).toBe(false);
     expect(await authorizeCredentials({ email: huge, password: PASSWORD }, db)).toBeNull();
+  });
+});
+
+/**
+ * The provider throttles on its own (security sweep 2026-12-13).
+ *
+ * Auth.js serves this provider at POST /api/auth/callback/credentials, which
+ * never passes through the login server action. Before the fix the throttle
+ * lived only in that action, so a script posting straight to the callback had
+ * unlimited guesses. Each test resets the DB because these tests write
+ * throttle rows; lockouts are seeded with `recordFailure` so the suite does
+ * not pay eight scrypt derivations to reach the limit.
+ */
+describe("authorizeCredentials throttling", () => {
+  let db: ReturnType<typeof resetDbForTests>;
+  const NOW = new Date("2026-12-13T12:00:00Z");
+
+  beforeEach(async () => {
+    db = resetDbForTests();
+    await createUserWithPassword(db, { email: EMAIL, password: PASSWORD });
+  });
+
+  it("records a wrong password against the account and the IP", async () => {
+    const ip = "203.0.113.7";
+    expect(await authorizeCredentials({ email: EMAIL, password: "wrong-password-here" }, db, { ip, now: NOW })).toBeNull();
+    expect((await readThrottleState(throttleKey("account", EMAIL), db))?.attempts).toBe(1);
+    expect((await readThrottleState(throttleKey("ip", ip), db))?.attempts).toBe(1);
+  });
+
+  it("rejects the CORRECT password once the account is locked", async () => {
+    for (let i = 0; i < THROTTLE_RULES.account.max; i++) {
+      await recordFailure({ account: EMAIL }, NOW, db);
+    }
+    expect(await authorizeCredentials({ email: EMAIL, password: PASSWORD }, db, { now: NOW })).toBeNull();
+    // After the lock expires the right password works again.
+    const later = new Date(NOW.getTime() + THROTTLE_RULES.account.lockMs + 1);
+    expect((await authorizeCredentials({ email: EMAIL, password: PASSWORD }, db, { now: later }))?.email).toBe(EMAIL);
+  });
+
+  it("rejects every account from a locked IP", async () => {
+    const ip = "198.51.100.9";
+    for (let i = 0; i < THROTTLE_RULES.ip.max; i++) {
+      await recordFailure({ ip }, NOW, db);
+    }
+    expect(await authorizeCredentials({ email: EMAIL, password: PASSWORD }, db, { ip, now: NOW })).toBeNull();
+    // A different address is unaffected.
+    const user = await authorizeCredentials({ email: EMAIL, password: PASSWORD }, db, { ip: "198.51.100.10", now: NOW });
+    expect(user?.email).toBe(EMAIL);
+  });
+
+  it("clears the account counter after a successful sign-in", async () => {
+    await recordFailure({ account: EMAIL }, NOW, db);
+    expect((await readThrottleState(throttleKey("account", EMAIL), db))?.attempts).toBe(1);
+    expect(await authorizeCredentials({ email: EMAIL, password: PASSWORD }, db, { now: NOW })).not.toBeNull();
+    expect(await readThrottleState(throttleKey("account", EMAIL), db)).toBeNull();
   });
 });

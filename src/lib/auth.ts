@@ -4,6 +4,7 @@ import { DrizzleAdapter } from "@auth/drizzle-adapter";
 import { authConfig } from "./auth.config";
 import { getDb, schema } from "../db";
 import { authorizeCredentials } from "./auth/credentials";
+import { clientIpFromHeaders } from "./auth/clientIp";
 
 function buildConfig(): NextAuthConfig {
   return {
@@ -26,7 +27,11 @@ function buildConfig(): NextAuthConfig {
           email: { label: "Email", type: "email" },
           password: { label: "Password", type: "password" }
         },
-        authorize: (raw) => authorizeCredentials(raw)
+        // Auth.js passes the request as the second argument. Server-side
+        // signIn() copies the incoming request's headers into it, so the
+        // client address is the same on both entry points.
+        authorize: (raw, request) =>
+          authorizeCredentials(raw, getDb(), { ip: clientIpFromHeaders(request?.headers) })
       })
     ]
   };
