@@ -2,6 +2,7 @@ import { z } from "zod";
 import { getDb, type Db } from "../../db";
 import { authenticateUser } from "../users";
 import { MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH } from "../passwords";
+import { checkThrottle, clearAccountThrottle, recordFailure } from "./throttle";
 
 /**
  * The credentials login path, in a module that does NOT import next-auth.
@@ -32,6 +33,13 @@ export interface AuthorizedCredentialUser {
   sessionVersion: number;
 }
 
+export interface AuthorizeContext {
+  /** Client address for the per-IP throttle dimension (see clientIp.ts). */
+  ip?: string | null;
+  /** Clock override for tests. */
+  now?: Date;
+}
+
 /**
  * Validate credentials and return the user, or null.
  *
@@ -39,15 +47,35 @@ export interface AuthorizedCredentialUser {
  * not be able to tell a malformed email from an unknown account from a wrong
  * password, because that distinction is an account-enumeration oracle
  * (F-005 / F-009).
+ *
+ * THE THROTTLE LIVES HERE, not only in the login server action (security sweep
+ * 2026-12-13). Auth.js exposes this provider directly at
+ * POST /api/auth/callback/credentials, and the proxy matcher excludes /api, so
+ * a script could skip the server action entirely and guess passwords without
+ * limit, each guess also costing a full scrypt derivation. Checking and
+ * recording here covers both entry points with one counter. A throttled
+ * request returns null BEFORE any derivation runs, and looks the same as a
+ * wrong password from outside.
  */
 export async function authorizeCredentials(
   raw: unknown,
-  db: Db = getDb()
+  db: Db = getDb(),
+  context: AuthorizeContext = {}
 ): Promise<AuthorizedCredentialUser | null> {
   const parsed = credentialsSchema.safeParse(raw);
   if (!parsed.success) return null;
+  const now = context.now ?? new Date();
+  const identifiers = { account: parsed.data.email, ip: context.ip ?? null };
+
+  const gate = await checkThrottle(identifiers, now, db);
+  if (!gate.allowed) return null;
+
   const user = await authenticateUser(db, parsed.data.email, parsed.data.password);
-  if (!user) return null;
+  if (!user) {
+    await recordFailure(identifiers, now, db);
+    return null;
+  }
+  await clearAccountThrottle(parsed.data.email, db);
   // sessionVersion rides along so the jwt callback can stamp it without a
   // second query (audit F-004).
   return {

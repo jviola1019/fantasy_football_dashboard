@@ -1,6 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { schema } from "../db";
 import { hashPassword, needsRehash, verifyPassword, MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH } from "./passwords";
+import { clearReauthThrottle, reauthAllowed, recordReauthFailure } from "./auth/throttle";
 
 type Db = ReturnType<typeof import("../db").getDb>;
 
@@ -79,7 +80,10 @@ export async function authenticateUser(db: Db, email: string, password: string):
 
 export type ChangePasswordResult =
   | { ok: true }
-  | { ok: false; error: "user-not-found" | "wrong-current-password" | "invalid-new-password" };
+  | {
+      ok: false;
+      error: "user-not-found" | "wrong-current-password" | "invalid-new-password" | "too-many-attempts";
+    };
 
 /**
  * Verify the user's current password, then replace passwordHash AND revoke every
@@ -108,8 +112,15 @@ export async function changeUserPassword(
   const rows = await db.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
   const row = rows[0];
   if (!row || !row.passwordHash) return { ok: false, error: "user-not-found" };
+  // Throttled per user: a stolen session must not be a free password oracle
+  // (security sweep 2026-12-13). Checked before scrypt runs.
+  if (!(await reauthAllowed(userId, new Date(), db))) return { ok: false, error: "too-many-attempts" };
   const ok = await verifyPassword(currentPassword, row.passwordHash);
-  if (!ok) return { ok: false, error: "wrong-current-password" };
+  if (!ok) {
+    await recordReauthFailure(userId, new Date(), db);
+    return { ok: false, error: "wrong-current-password" };
+  }
+  await clearReauthThrottle(userId, db);
   const passwordHash = await hashPassword(newPassword);
   await db
     .update(schema.users)
@@ -118,7 +129,9 @@ export async function changeUserPassword(
   return { ok: true };
 }
 
-export type DeleteUserResult = { ok: true } | { ok: false; error: "user-not-found" | "wrong-password" };
+export type DeleteUserResult =
+  | { ok: true }
+  | { ok: false; error: "user-not-found" | "wrong-password" | "too-many-attempts" };
 
 /**
  * Delete the user row. Foreign keys with ON DELETE CASCADE in the schema
@@ -137,8 +150,13 @@ export async function deleteUserWithPassword(
   const rows = await db.select().from(schema.users).where(eq(schema.users.id, userId)).limit(1);
   const row = rows[0];
   if (!row || !row.passwordHash) return { ok: false, error: "user-not-found" };
+  if (!(await reauthAllowed(userId, new Date(), db))) return { ok: false, error: "too-many-attempts" };
   const ok = await verifyPassword(currentPassword, row.passwordHash);
-  if (!ok) return { ok: false, error: "wrong-password" };
+  if (!ok) {
+    await recordReauthFailure(userId, new Date(), db);
+    return { ok: false, error: "wrong-password" };
+  }
+  await clearReauthThrottle(userId, db);
   await db.delete(schema.users).where(eq(schema.users.id, userId));
   return { ok: true };
 }

@@ -27,6 +27,13 @@ describe("credential crypto", () => {
     expect(() => decrypt(sealed, key)).toThrow();
   });
 
+  it("rejects a truncated auth tag", () => {
+    const sealed = encrypt("secret", key);
+    expect(sealed.authTag.length).toBe(16);
+    sealed.authTag = sealed.authTag.subarray(0, 4);
+    expect(() => decrypt(sealed, key)).toThrow();
+  });
+
   it("throws when key is wrong", () => {
     const sealed = encrypt("secret", key);
     const other = Buffer.from(generateKey(), "base64");
